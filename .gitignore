@@ -1,0 +1,10 @@
+# Models are intentionally not committed.
+*.gguf
+*.partial
+
+# Local backups and build junk
+*.bak
+*.bak-*
+node_modules/
+dist/
+.DS_Store
