@@ -7,7 +7,8 @@ Local, private voice dictation for **OpenCode Desktop**, with a mic button insid
 - **Edits and deletions stay** — new speech keeps appending, Claude-style
 - Blue outline only on the mic icon while recording
 - **Send stops dictation**
-- Uses **Hex + NVIDIA Parakeet** locally (GPU)
+- Uses **Hex + a local speech model** (GPU); Parakeet Unified English by default
+- Works with **any Hex-supported GGUF speech model**; live partials require a streaming model
 - No cloud speech API
 - **The model is not bundled** — the installer downloads it, or you point it at your own
 
@@ -64,7 +65,7 @@ hex model import /path/to/model.gguf
 hex model use <the-id-it-prints>
 ```
 
-The plugin does not hardcode a model. It uses whichever model Hex has selected.
+The plugin does not hardcode a model. It uses whichever model Hex has selected, so any Hex-supported GGUF speech model can be used. Live partial text requires a **streaming** model; batch models still dictate, but text only appears when you stop.
 
 ## Manual install
 
