@@ -107,7 +107,12 @@ const plugin = Plugin.define({
         lastStable = stable
         return
       }
-      if (!stable.startsWith(lastStable)) return
+      if (!stable.startsWith(lastStable)) {
+        // Hex says "stable" is never revised, but if it is, adopt the new
+        // baseline instead of dropping every later partial.
+        lastStable = stable
+        return
+      }
       const delta = stable.slice(lastStable.length)
       if (delta) append(delta)
       lastStable = stable
@@ -121,7 +126,10 @@ const plugin = Plugin.define({
         lastStable = final
         return
       }
-      if (!final.startsWith(lastStable)) return
+      if (!final.startsWith(lastStable)) {
+        lastStable = final
+        return
+      }
       const delta = final.slice(lastStable.length)
       if (delta) append(delta)
       lastStable = final
@@ -154,6 +162,11 @@ const plugin = Plugin.define({
 
     const stop = () => {
       setActive(false)
+      if (ctx.sessions.current()?.key !== sessionKey) {
+        dictation.cancel().catch(() => {})
+        toast("Dictation cancelled because the session changed.")
+        return
+      }
       dictation.finish().catch(toast)
     }
 
@@ -177,7 +190,10 @@ const plugin = Plugin.define({
     const onDocumentKeyDown = (event) => {
       if (event.key !== "Enter" || event.shiftKey || event.isComposing) return
       if (!(event.target instanceof Element)) return
-      if (event.target.closest('[data-component="composer-editor"]')) stopForSend()
+      if (!event.target.closest('[data-component="composer-editor"]')) return
+      const menu = document.querySelector('[role="listbox"], [role="menu"]')
+      if (menu && menu.getBoundingClientRect().width > 0) return
+      stopForSend()
     }
 
     const onDocumentPointerDown = (event) => {
@@ -232,7 +248,6 @@ const plugin = Plugin.define({
       if (!form || boundForms.has(form)) return
       boundForms.add(form)
       form.addEventListener("submit", stopForSend, true)
-      cleanups.push(() => form.removeEventListener("submit", stopForSend, true))
     }
 
     const bindSend = (send) => {
@@ -240,8 +255,6 @@ const plugin = Plugin.define({
       boundSends.add(send)
       send.addEventListener("pointerdown", stopForSend, true)
       send.addEventListener("click", stopForSend, true)
-      cleanups.push(() => send.removeEventListener("pointerdown", stopForSend, true))
-      cleanups.push(() => send.removeEventListener("click", stopForSend, true))
     }
 
     const attach = () => {
@@ -352,6 +365,7 @@ const plugin = Plugin.define({
       const controller = new AbortController()
       const handle = {
         id: created.id,
+        base,
         headers,
         controller,
         heartbeat: undefined,
@@ -373,21 +387,32 @@ const plugin = Plugin.define({
           const reader = stream.body.getReader()
           const decoder = new TextDecoder()
           let buffer = ""
+          const processLine = (line) => {
+            const trimmed = line.trimEnd()
+            if (!trimmed.startsWith("data:")) return
+            const data = trimmed.slice(5).trim()
+            if (!data) return
+            const part = JSON.parse(data)
+            const stable = part.stable ?? ""
+            if (stable) provider.emit("partial", stable, target)
+          }
           while (true) {
             const { value, done } = await reader.read()
             if (done) break
             buffer += decoder.decode(value, { stream: true })
             let index
             while ((index = buffer.indexOf("\n")) >= 0) {
-              const line = buffer.slice(0, index).trimEnd()
+              const line = buffer.slice(0, index)
               buffer = buffer.slice(index + 1)
-              if (!line.startsWith("data:")) continue
-              const data = line.slice(5).trim()
-              if (!data) continue
-              const part = JSON.parse(data)
-              const stable = part.stable ?? ""
-              if (stable) provider.emit("partial", stable, target)
+              processLine(line)
             }
+          }
+          if (buffer.trim()) processLine(buffer)
+          if (active === handle) {
+            active = undefined
+            clearInterval(handle.heartbeat)
+            void handle.cancel().catch(() => {})
+            provider.emit("error", "Hex partial stream ended", target)
           }
         } catch (error) {
           if (active === handle) {
@@ -404,7 +429,7 @@ const plugin = Plugin.define({
       const handle = stop()
       if (!handle) return
       try {
-        const response = await fetch(`http://127.0.0.1:${(await discover()).port}/dictations/${handle.id}/finish`, {
+        const response = await fetch(`${handle.base}/dictations/${handle.id}/finish`, {
           method: "POST",
           headers: handle.headers,
         })
@@ -426,12 +451,22 @@ const plugin = Plugin.define({
       }
     }
 
-    const abort = () =>
-      new Promise((resolve) => {
-        const os = require("node:os")
-        const hex = process.env.HEX_BIN ?? `${os.homedir()}/.local/bin/hex`
-        execFile(hex, ["dictation", "cancel"], { timeout: 5000 }, () => resolve())
-      })
+    const abort = async () => {
+      const os = require("node:os")
+      const path = require("node:path")
+      const candidates = [
+        process.env.HEX_BIN,
+        "hex",
+        path.join(os.homedir(), ".local", "bin", "hex"),
+      ].filter(Boolean)
+
+      for (const candidate of candidates) {
+        const ok = await new Promise((resolve) => {
+          execFile(candidate, ["dictation", "cancel"], { timeout: 5000 }, (error) => resolve(!error))
+        })
+        if (ok) return
+      }
+    }
 
     provider = ctx.provide(Dictation, { start, finish, cancel, abort })
 
